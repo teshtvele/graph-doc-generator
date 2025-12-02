@@ -12,6 +12,12 @@ import tempfile
 import os
 from docx import Document
 
+try:
+    from tqdm import tqdm
+    TQDM_AVAILABLE = True
+except ImportError:
+    TQDM_AVAILABLE = False
+
 # Sentence Transformers для семантического анализа
 try:
     from sentence_transformers import SentenceTransformer
@@ -23,6 +29,16 @@ except ImportError:
 
 class NvidiaEmbedder:
     """Класс для получения эмбеддингов через NVIDIA API"""
+    
+    @staticmethod
+    def _get_text_declension(count):
+        """Правильное склонение слова 'текст'"""
+        if count % 10 == 1 and count % 100 != 11:
+            return f"{count} текст"
+        elif count % 10 in [2, 3, 4] and count % 100 not in [12, 13, 14]:
+            return f"{count} текста"
+        else:
+            return f"{count} текстов"
     
     def __init__(self, api_key: str = None, model_name: str = "baai/bge-m3", base_url: str = None):
         # Получаем настройки из переменных окружения
@@ -53,12 +69,24 @@ class NvidiaEmbedder:
         # Обрабатываем тексты по батчам для избежания лимитов
         all_embeddings = []
         
-        print(f"Обработка {len(texts)} текстов батчами по {self.batch_size}...")
+        print(f"Обработка {self._get_text_declension(len(texts))} батчами по {self.batch_size}...")
         
+        # Подготавливаем батчи
+        batches = []
         for i in range(0, len(texts), self.batch_size):
             batch_texts = texts[i:i + self.batch_size]
-            batch_num = i // self.batch_size + 1
-            total_batches = (len(texts) + self.batch_size - 1) // self.batch_size
+            batches.append(batch_texts)
+        
+        # Используем tqdm если доступен
+        if TQDM_AVAILABLE:
+            batch_iterator = tqdm(batches, desc="Обработка батчей", unit="batch")
+        else:
+            batch_iterator = batches
+        
+        for batch_idx, batch_texts in enumerate(batch_iterator):
+            if not TQDM_AVAILABLE:
+                total_batches = len(batches)
+                print(f"  Обработка батча {batch_idx + 1}/{total_batches} ({self._get_text_declension(len(batch_texts))})...")
             
             # Обрезаем тексты если они слишком длинные
             truncated_texts = []
@@ -73,8 +101,6 @@ class NvidiaEmbedder:
                 "model": self.model_name,
                 "encoding_format": "float"
             }
-            
-            print(f"  Обработка батча {batch_num}/{total_batches} ({len(batch_texts)} текстов)...")
             
             success = False
             retry_count = 0
@@ -94,17 +120,20 @@ class NvidiaEmbedder:
                         batch_embeddings = [item["embedding"] for item in result["data"]]
                         all_embeddings.extend(batch_embeddings)
                         success = True
-                        print(f"    Успешно обработано")
+                        if not TQDM_AVAILABLE:
+                            print(f"    Успешно обработано")
                     else:
                         retry_count += 1
                         if retry_count <= max_retries:
-                            print(f"    Ошибка {response.status_code}, попытка {retry_count}/{max_retries}")
+                            if not TQDM_AVAILABLE:
+                                print(f"    Ошибка {response.status_code}, попытка {retry_count}/{max_retries}")
                             import time
                             time.sleep(2)  # Ждем перед повтором
                         else:
-                            print(f"    Ошибка NVIDIA API: {response.status_code} - {response.text[:200]}")
+                            if not TQDM_AVAILABLE:
+                                print(f"    Ошибка NVIDIA API: {response.status_code} - {response.text[:200]}")
+                                print(f"    Используем случайные эмбеддинги для батча {batch_idx + 1}")
                             # Возвращаем случайные эмбеддинги как fallback
-                            print(f"    Используем случайные эмбеддинги для батча {batch_num}")
                             fallback_embeddings = np.random.randn(len(batch_texts), 768).tolist()
                             all_embeddings.extend(fallback_embeddings)
                             success = True
@@ -112,12 +141,14 @@ class NvidiaEmbedder:
                 except Exception as e:
                     retry_count += 1
                     if retry_count <= max_retries:
-                        print(f"    Исключение: {str(e)[:100]}, попытка {retry_count}/{max_retries}")
+                        if not TQDM_AVAILABLE:
+                            print(f"    Исключение: {str(e)[:100]}, попытка {retry_count}/{max_retries}")
                         import time
                         time.sleep(2)
                     else:
-                        print(f"    Критическая ошибка: {str(e)[:100]}")
-                        print(f"    Используем случайные эмбеддинги для батча {batch_num}")
+                        if not TQDM_AVAILABLE:
+                            print(f"    Критическая ошибка: {str(e)[:100]}")
+                            print(f"    Используем случайные эмбеддинги для батча {batch_idx + 1}")
                         # Возвращаем случайные эмбеддинги как fallback
                         fallback_embeddings = np.random.randn(len(batch_texts), 768).tolist()
                         all_embeddings.extend(fallback_embeddings)
@@ -403,12 +434,8 @@ class LexicalGraphBuilder:
                     # Это заголовок
                     section_title = full_title
                     title_remainder = ""
-                elif level == 1:
-                    # Для первого уровня используем стандартный заголовок
-                    section_title = f"Раздел {section_id}"
-                    title_remainder = full_title
                 else:
-                    # Для глубоких уровней (2+) извлекаем первое предложение как заголовок
+                    # Для всех уровней извлекаем первое предложение как заголовок
                     sentences = full_title.split('.')
                     if len(sentences) > 0 and len(sentences[0].strip()) > 5:
                         # Берем первое предложение, ограничиваем длину
@@ -418,13 +445,17 @@ class LexicalGraphBuilder:
                             section_title = first_sentence[:60].rsplit(' ', 1)[0] + "..."
                         else:
                             section_title = first_sentence
-                        
-                        # Остальная часть идет в содержимое
-                        title_remainder = full_title[len(sentences[0]) + 1:] if len(sentences) > 1 else ""
+                        # Остальной текст идет в содержимое
+                        title_remainder = '.'.join(sentences[1:]).strip() if len(sentences) > 1 else ""
                     else:
-                        # Если не получается извлечь предложение, используем стандартный заголовок
-                        section_title = f"Раздел {section_id}"
-                        title_remainder = full_title
+                        # Если нет предложений, используем первые слова
+                        words = full_title.split()
+                        if len(words) > 5:
+                            section_title = ' '.join(words[:5]) + "..."
+                            title_remainder = ' '.join(words[5:])
+                        else:
+                            section_title = full_title
+                            title_remainder = ""
                 
                 current_section = {
                     'id': section_id,
@@ -590,6 +621,13 @@ class LexicalGraphBuilder:
             similarities = []
             pairs = []
             
+            total_pairs = len(section_items) * (len(section_items) - 1) // 2
+            print(f"Анализ {total_pairs} пар разделов...")
+            
+            # Создаем прогресс-бар для анализа пар, если tqdm доступен
+            if TQDM_AVAILABLE:
+                pair_progress = tqdm(total=total_pairs, desc="Анализ связей", unit="пара")
+            
             for i in range(len(section_items)):
                 for j in range(i + 1, len(section_items)):
                     similarity = float(similarity_matrix[i][j])  # Конвертируем в обычный float
@@ -606,6 +644,12 @@ class LexicalGraphBuilder:
                         if not (node_1.level == node_2.level and abs(i - j) == 1):
                             similarities.append(similarity)
                             pairs.append((section_id_1, section_id_2, similarity))
+                    
+                    if TQDM_AVAILABLE:
+                        pair_progress.update(1)
+            
+            if TQDM_AVAILABLE:
+                pair_progress.close()
             
             if not similarities:
                 print("Нет доступных пар для анализа")
