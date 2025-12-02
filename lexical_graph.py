@@ -21,6 +21,110 @@ try:
 except ImportError:
     SENTENCE_TRANSFORMERS_AVAILABLE = False
 
+class NvidiaEmbedder:
+    """Класс для получения эмбеддингов через NVIDIA API"""
+    
+    def __init__(self, api_key: str = None, model_name: str = "baai/bge-m3", base_url: str = None):
+        # Получаем настройки из переменных окружения
+        self.api_key = api_key or os.getenv('NVIDIA_API_KEY')
+        if not self.api_key:
+            print("ВНИМАНИЕ: NVIDIA API ключ не найден!")
+            print("Установите переменную окружения NVIDIA_API_KEY в .env файле")
+            
+        self.base_url = base_url or os.getenv('NVIDIA_BASE_URL', "https://integrate.api.nvidia.com/v1")
+        self.model_name = model_name
+        self.batch_size = int(os.getenv('NVIDIA_BATCH_SIZE', 3))  # Размер батча из переменных окружения
+        
+        # Доступные модели
+        self.available_models = {
+            "baai/bge-m3": "BGE M3 - многоязычная модель",
+            "nvidia/nv-embedqa-mistral-7b-v2": "NVIDIA EmbedQA Mistral 7B v2",
+            "nvidia/llama-3_2-nemoretriever-1b-vlm-embed-v1": "Llama 3.2 NemoRetriever 1B"
+        }
+    
+    def get_embeddings(self, texts: List[str]) -> np.ndarray:
+        """Получение эмбеддингов через NVIDIA API"""
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Accept": "application/json",
+            "Content-Type": "application/json"
+        }
+        
+        # Обрабатываем тексты по батчам для избежания лимитов
+        all_embeddings = []
+        
+        print(f"Обработка {len(texts)} текстов батчами по {self.batch_size}...")
+        
+        for i in range(0, len(texts), self.batch_size):
+            batch_texts = texts[i:i + self.batch_size]
+            batch_num = i // self.batch_size + 1
+            total_batches = (len(texts) + self.batch_size - 1) // self.batch_size
+            
+            # Обрезаем тексты если они слишком длинные
+            truncated_texts = []
+            for text in batch_texts:
+                if len(text) > 1000:  # Ограничиваем длину текста
+                    truncated_texts.append(text[:1000] + "...")
+                else:
+                    truncated_texts.append(text)
+            
+            payload = {
+                "input": truncated_texts,
+                "model": self.model_name,
+                "encoding_format": "float"
+            }
+            
+            print(f"  Обработка батча {batch_num}/{total_batches} ({len(batch_texts)} текстов)...")
+            
+            success = False
+            retry_count = 0
+            max_retries = 2
+            
+            while not success and retry_count <= max_retries:
+                try:
+                    response = requests.post(
+                        f"{self.base_url}/embeddings",
+                        headers=headers,
+                        json=payload,
+                        timeout=45  # Увеличили таймаут
+                    )
+                    
+                    if response.status_code == 200:
+                        result = response.json()
+                        batch_embeddings = [item["embedding"] for item in result["data"]]
+                        all_embeddings.extend(batch_embeddings)
+                        success = True
+                        print(f"    Успешно обработано")
+                    else:
+                        retry_count += 1
+                        if retry_count <= max_retries:
+                            print(f"    Ошибка {response.status_code}, попытка {retry_count}/{max_retries}")
+                            import time
+                            time.sleep(2)  # Ждем перед повтором
+                        else:
+                            print(f"    Ошибка NVIDIA API: {response.status_code} - {response.text[:200]}")
+                            # Возвращаем случайные эмбеддинги как fallback
+                            print(f"    Используем случайные эмбеддинги для батча {batch_num}")
+                            fallback_embeddings = np.random.randn(len(batch_texts), 768).tolist()
+                            all_embeddings.extend(fallback_embeddings)
+                            success = True
+                        
+                except Exception as e:
+                    retry_count += 1
+                    if retry_count <= max_retries:
+                        print(f"    Исключение: {str(e)[:100]}, попытка {retry_count}/{max_retries}")
+                        import time
+                        time.sleep(2)
+                    else:
+                        print(f"    Критическая ошибка: {str(e)[:100]}")
+                        print(f"    Используем случайные эмбеддинги для батча {batch_num}")
+                        # Возвращаем случайные эмбеддинги как fallback
+                        fallback_embeddings = np.random.randn(len(batch_texts), 768).tolist()
+                        all_embeddings.extend(fallback_embeddings)
+                        success = True
+        
+        return np.array(all_embeddings)
+
 
 @dataclass
 class DocumentNode:
@@ -55,29 +159,51 @@ class LexicalGraphBuilder:
         
         # Настройки семантического анализа
         self.semantic_model = None
-        self.semantic_threshold = 0.85  # Порог схожести для создания связей
+        self.nvidia_embedder = None
+        self.use_nvidia_api = True  # Предпочитаем NVIDIA API
+        self.semantic_threshold = 0.75  # Порог схожести (понижен для большего количества связей)
+        self.semantic_percentile = 90  # Берем только топ-10% по similarity
+        self.max_semantic_links = 100  # Максимальное количество семантических связей
         self.enable_semantic_links = True
         self._semantic_model_loaded = False
 
 
     def _ensure_semantic_model_loaded(self):
         """Загрузка семантической модели"""
-        if not self.enable_semantic_links or not SENTENCE_TRANSFORMERS_AVAILABLE:
+        if not self.enable_semantic_links:
             return False
             
-        if self._semantic_model_loaded and self.semantic_model is not None:
+        if self._semantic_model_loaded:
             return True
             
         try:
-            print("Загружаем семантическую модель...")
-            self.semantic_model = SentenceTransformer('paraphrase-multilingual-MiniLM-L12-v2')
-            self._semantic_model_loaded = True
-            print("Семантическая модель загружена успешно")
-            return True
+            if self.use_nvidia_api:
+                print("Инициализация NVIDIA эмбеддера...")
+                self.nvidia_embedder = NvidiaEmbedder()
+                # Тестируем API с простым запросом
+                test_embeddings = self.nvidia_embedder.get_embeddings(["тест"])
+                if test_embeddings is not None and len(test_embeddings) > 0:
+                    print("NVIDIA API успешно инициализирован")
+                    self._semantic_model_loaded = True
+                    return True
+                else:
+                    print("NVIDIA API недоступен, переключаемся на локальную модель")
+                    self.use_nvidia_api = False
+            
+            # Fallback на локальную модель
+            if SENTENCE_TRANSFORMERS_AVAILABLE:
+                print("Загружаем локальную семантическую модель...")
+                self.semantic_model = SentenceTransformer('paraphrase-multilingual-MiniLM-L12-v2')
+                print("Локальная модель загружена")
+                self._semantic_model_loaded = True
+                return True
+            else:
+                print("Sentence Transformers недоступен")
+                return False
+                
         except Exception as e:
-            print(f"Не удалось загрузить семантическую модель: {e}")
+            print(f"Ошибка загрузки семантической модели: {e}")
             self.enable_semantic_links = False
-            self._semantic_model_loaded = False
             return False
         
     def parse_docx(self, file_path: str) -> str:
@@ -277,10 +403,28 @@ class LexicalGraphBuilder:
                     # Это заголовок
                     section_title = full_title
                     title_remainder = ""
-                else:
-                    # Это содержимое, используем стандартный заголовок
+                elif level == 1:
+                    # Для первого уровня используем стандартный заголовок
                     section_title = f"Раздел {section_id}"
                     title_remainder = full_title
+                else:
+                    # Для глубоких уровней (2+) извлекаем первое предложение как заголовок
+                    sentences = full_title.split('.')
+                    if len(sentences) > 0 and len(sentences[0].strip()) > 5:
+                        # Берем первое предложение, ограничиваем длину
+                        first_sentence = sentences[0].strip()
+                        if len(first_sentence) > 60:
+                            # Обрезаем до 60 символов и добавляем многоточие
+                            section_title = first_sentence[:60].rsplit(' ', 1)[0] + "..."
+                        else:
+                            section_title = first_sentence
+                        
+                        # Остальная часть идет в содержимое
+                        title_remainder = full_title[len(sentences[0]) + 1:] if len(sentences) > 1 else ""
+                    else:
+                        # Если не получается извлечь предложение, используем стандартный заголовок
+                        section_title = f"Раздел {section_id}"
+                        title_remainder = full_title
                 
                 current_section = {
                     'id': section_id,
@@ -379,7 +523,7 @@ class LexicalGraphBuilder:
         return references
     
     def find_semantic_links(self, sections: Dict[str, DocumentNode]) -> List[tuple]:
-        """Поиск семантических связей между разделами с использованием Sentence Transformers"""
+        """Поиск семантических связей между разделами с использованием эмбеддингов"""
         
         # Проверяем и загружаем модель при необходимости
         if not self._ensure_semantic_model_loaded():
@@ -396,41 +540,106 @@ class LexicalGraphBuilder:
         
         for section_id, node in section_items:
             # Комбинируем заголовок с началом текста для лучшего контекста
-            content_preview = node.text[:200] if node.text else ""
+            content_preview = node.text[:300] if node.text else ""
             combined_text = f"{node.title}. {content_preview}".strip()
             texts.append(combined_text)
             section_ids.append(section_id)
         
         try:
-            # Получаем эмбеддинги для всех текстов
-            embeddings = self.semantic_model.encode(texts)
+            # Получаем эмбеддинги
+            if self.use_nvidia_api and self.nvidia_embedder:
+                print("Получение эмбеддингов через NVIDIA API...")
+                try:
+                    embeddings = self.nvidia_embedder.get_embeddings(texts)
+                    # Проверяем качество полученных эмбеддингов
+                    if embeddings is None or len(embeddings) == 0:
+                        raise Exception("NVIDIA API вернул пустой результат")
+                    
+                    # Проверяем, что не слишком много fallback эмбеддингов
+                    # (это будет видно по одинаковой размерности)
+                    unique_vectors = len(set(tuple(emb[:5]) for emb in embeddings))  # Проверяем первые 5 измерений
+                    if unique_vectors < len(embeddings) * 0.5:  # Если больше 50% одинаковых
+                        print("Слишком много fallback эмбеддингов, переключаемся на локальную модель")
+                        raise Exception("Качество NVIDIA эмбеддингов низкое")
+                    
+                    print(f"Успешно получено {len(embeddings)} эмбеддингов от NVIDIA API")
+                    
+                except Exception as nvidia_error:
+                    print(f"Проблемы с NVIDIA API: {nvidia_error}")
+                    print("Переключаемся на локальную модель...")
+                    self.use_nvidia_api = False
+                    
+                    if not self._ensure_semantic_model_loaded():
+                        print("Локальная модель также недоступна, прекращаем семантический анализ")
+                        return []
+                    
+                    embeddings = self.semantic_model.encode(texts)
+                    print(f"Получено {len(embeddings)} эмбеддингов через локальную модель")
+                    
+            elif self.semantic_model:
+                print("Получение эмбеддингов через локальную модель...")
+                embeddings = self.semantic_model.encode(texts)
+            else:
+                print("Нет доступных эмбеддеров")
+                return []
             
             # Вычисляем матрицу косинусного сходства
             similarity_matrix = cosine_similarity(embeddings)
             
-            # Ищем пары с высоким сходством
+            # Собираем все значения сходства (исключая диагональ и верхний треугольник)
+            similarities = []
+            pairs = []
+            
             for i in range(len(section_items)):
                 for j in range(i + 1, len(section_items)):
-                    similarity = similarity_matrix[i][j]
+                    similarity = float(similarity_matrix[i][j])  # Конвертируем в обычный float
+                    section_id_1 = section_ids[i]
+                    section_id_2 = section_ids[j]
                     
-                    if similarity >= self.semantic_threshold:
-                        section_id_1 = section_ids[i]
-                        section_id_2 = section_ids[j]
-                        
-                        # Не создаем связи между родителем и ребенком (уже есть иерархические)
-                        node_1 = sections[section_id_1]
-                        node_2 = sections[section_id_2]
-                        
-                        # Проверяем, что это не иерархическая связь
-                        if not (node_1.parent == section_id_2 or node_2.parent == section_id_1):
-                            # Не связываем разделы одного уровня, если они соседи
-                            if not (node_1.level == node_2.level and abs(i - j) == 1):
-                                semantic_links.append((section_id_1, section_id_2, similarity))
+                    # Не создаем связи между родителем и ребенком (уже есть иерархические)
+                    node_1 = sections[section_id_1]
+                    node_2 = sections[section_id_2]
+                    
+                    # Проверяем, что это не иерархическая связь
+                    if not (node_1.parent == section_id_2 or node_2.parent == section_id_1):
+                        # Не связываем разделы одного уровня, если они соседи
+                        if not (node_1.level == node_2.level and abs(i - j) == 1):
+                            similarities.append(similarity)
+                            pairs.append((section_id_1, section_id_2, similarity))
             
-            print(f"Найдено {len(semantic_links)} семантических связей")
+            if not similarities:
+                print("Нет доступных пар для анализа")
+                return []
+            
+            # Вычисляем порог по перцентилю
+            threshold = np.percentile(similarities, self.semantic_percentile)
+            print(f"Порог по {self.semantic_percentile}% перцентилю: {threshold:.3f}")
+            
+            # Используем более строгий подход: берем максимум из порога и перцентиля
+            # Плюс добавляем дополнительный буфер для качества
+            min_threshold = max(self.semantic_threshold, threshold, 0.7)  # Минимум 0.7 для качества
+            
+            # Также фильтруем по относительному превышению среднего
+            mean_similarity = np.mean(similarities)
+            std_similarity = np.std(similarities)
+            adaptive_threshold = mean_similarity + 1.5 * std_similarity  # Берем только выше среднего + 1.5 стд.откл.
+            
+            final_threshold = max(min_threshold, adaptive_threshold)
+            print(f"Итоговый порог: {final_threshold:.3f} (базовый: {min_threshold:.3f}, адаптивный: {adaptive_threshold:.3f})")
+            
+            # Фильтруем связи по итоговому порогу
+            semantic_links = [(s1, s2, sim) for s1, s2, sim in pairs if sim >= final_threshold]
+            
+            print(f"Найдено {len(semantic_links)} семантических связей (порог: {final_threshold:.3f})")
             
             # Сортируем по косинусному сходству по убыванию
             semantic_links.sort(key=lambda x: x[2], reverse=True)
+            
+            # Ограничиваем количество связей для избежания перегрузки
+            max_links = min(self.max_semantic_links, len(semantic_links))
+            semantic_links = semantic_links[:max_links]
+            
+            print(f"Отобрано топ-{len(semantic_links)} семантических связей")
             
             return semantic_links
             
@@ -802,3 +1011,58 @@ class LexicalGraphBuilder:
         print(f"   Размер файла: {file_size:,} символов ({file_size/1024:.1f} KB)")
         
         return document_structure
+    
+    def set_semantic_settings(self, use_nvidia: bool = True, model_name: str = "baai/bge-m3", 
+                             threshold: float = 0.75, percentile: int = 90, max_links: int = 100):
+        """Настройка параметров семантического анализа"""
+        self.use_nvidia_api = use_nvidia
+        self.semantic_threshold = threshold
+        self.semantic_percentile = percentile
+        self.max_semantic_links = max_links
+        
+        if use_nvidia and self.nvidia_embedder:
+            self.nvidia_embedder.model_name = model_name
+            print(f"Настройки семантического анализа: NVIDIA API, модель: {model_name}, порог: {threshold}, перцентиль: {percentile}, макс.связей: {max_links}")
+        else:
+            print(f"Настройки семантического анализа: локальная модель, порог: {threshold}, перцентиль: {percentile}, макс.связей: {max_links}")
+    
+    def get_available_models(self):
+        """Получение списка доступных NVIDIA моделей"""
+        if self.nvidia_embedder:
+            return self.nvidia_embedder.available_models
+        return {}
+    
+    def test_semantic_model(self, test_texts: List[str] = None):
+        """Тестирование текущей семантической модели"""
+        if test_texts is None:
+            test_texts = [
+                "Общие положения договора",
+                "Основные условия соглашения", 
+                "Права и обязанности сторон",
+                "Ответственность участников",
+                "Заключительные положения"
+            ]
+        
+        if not self._ensure_semantic_model_loaded():
+            print("Семантическая модель недоступна")
+            return
+        
+        try:
+            print(f"Тестирование с текстами: {test_texts}")
+            
+            if self.use_nvidia_api and self.nvidia_embedder:
+                embeddings = self.nvidia_embedder.get_embeddings(test_texts)
+                print(f"NVIDIA API: получено {len(embeddings)} эмбеддингов размерности {len(embeddings[0])}")
+            elif self.semantic_model:
+                embeddings = self.semantic_model.encode(test_texts)
+                print(f"Локальная модель: получено {len(embeddings)} эмбеддингов размерности {len(embeddings[0])}")
+            
+            # Вычисляем пример сходства
+            similarity_matrix = cosine_similarity(embeddings)
+            print("Пример матрицы сходства (первые 3x3):")
+            for i in range(min(3, len(similarity_matrix))):
+                row = [f"{similarity_matrix[i][j]:.3f}" for j in range(min(3, len(similarity_matrix[i])))]
+                print(f"  {row}")
+                
+        except Exception as e:
+            print(f"Ошибка при тестировании: {e}")

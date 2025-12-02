@@ -277,10 +277,118 @@
             opacity: 0.8;
         }
         
+        .link.semantic {
+            stroke: #9b59b6;
+            stroke-dasharray: 3,7;
+            opacity: 0.7;
+        }
+        
         .node-text {
             font-size: 11px;
             pointer-events: none;
             text-anchor: middle;
+        }
+        
+        /* Модальное окно */
+        .modal {
+            display: none;
+            position: fixed;
+            z-index: 1000;
+            left: 0;
+            top: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0,0,0,0.5);
+        }
+        
+        .modal-content {
+            background-color: #fefefe;
+            margin: 10% auto;
+            padding: 0;
+            border-radius: 8px;
+            width: 500px;
+            max-width: 90%;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.3);
+        }
+        
+        .modal-header {
+            padding: 20px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border-radius: 8px 8px 0 0;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        
+        .modal-header h3 {
+            margin: 0;
+        }
+        
+        .close {
+            color: white;
+            font-size: 28px;
+            font-weight: bold;
+            cursor: pointer;
+        }
+        
+        .close:hover {
+            opacity: 0.7;
+        }
+        
+        .modal-body {
+            padding: 20px;
+        }
+        
+        .setting-group {
+            margin-bottom: 20px;
+        }
+        
+        .setting-group label {
+            display: block;
+            margin-bottom: 8px;
+            font-weight: bold;
+            color: #333;
+        }
+        
+        .setting-group input[type="range"] {
+            width: 70%;
+            margin-right: 10px;
+        }
+        
+        .setting-group input, .setting-group select {
+            width: 100%;
+            padding: 8px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            font-size: 14px;
+        }
+        
+        .modal-footer {
+            padding: 20px;
+            background: #f9f9f9;
+            border-radius: 0 0 8px 8px;
+            display: flex;
+            gap: 10px;
+            justify-content: flex-end;
+        }
+        
+        .modal-footer button {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        
+        #apply-semantic-settings {
+            background: #667eea;
+            color: white;
+        }
+        
+        #reanalyze-semantic {
+            background: #28a745;
+            color: white;
         }
     </style>
 </head>
@@ -306,6 +414,7 @@
             <div class="control-group">
                 <button id="reset-zoom">Сбросить масштаб</button>
                 <button id="export-data">Экспорт данных</button>
+                <button id="semantic-settings-btn">Настройки семантики</button>
             </div>
         </div>
         
@@ -336,6 +445,10 @@
                     <div class="legend-item">
                         <div style="width: 16px; height: 2px; background: #e74c3c; margin-right: 8px; border-top: 2px dashed #e74c3c;"></div>
                         <span>Перекрестные ссылки</span>
+                    </div>
+                    <div class="legend-item">
+                        <div style="width: 16px; height: 2px; background: #9b59b6; margin-right: 8px; border-top: 2px dashed #9b59b6;"></div>
+                        <span>Семантические связи</span>
                     </div>
                 </div>
             </div>
@@ -372,6 +485,47 @@
                         <p style="color: #666; text-align: center;">Выберите раздел на графе</p>
                     </div>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Модальное окно настроек семантического анализа -->
+    <div id="semantic-modal" class="modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3>Настройки семантического анализа</h3>
+                <span class="close">&times;</span>
+            </div>
+            <div class="modal-body">
+                <div class="setting-group">
+                    <label for="nvidia-model">Модель NVIDIA:</label>
+                    <select id="nvidia-model">
+                        <option value="baai/bge-m3">BGE M3 - многоязычная модель</option>
+                        <option value="nvidia/nv-embedqa-mistral-7b-v2">NVIDIA EmbedQA Mistral 7B v2</option>
+                        <option value="nvidia/llama-3_2-nemoretriever-1b-vlm-embed-v1">Llama 3.2 NemoRetriever 1B</option>
+                    </select>
+                </div>
+                
+                <div class="setting-group">
+                    <label for="semantic-threshold">Порог сходства:</label>
+                    <input type="range" id="semantic-threshold" min="0.6" max="0.95" step="0.05" value="0.8">
+                    <span id="threshold-value">0.8</span>
+                </div>
+                
+                <div class="setting-group">
+                    <label for="semantic-percentile">Перцентиль:</label>
+                    <input type="range" id="semantic-percentile" min="80" max="99" step="1" value="95">
+                    <span id="percentile-value">95</span>%
+                </div>
+                
+                <div class="setting-group">
+                    <label for="max-semantic-links">Макс. связей:</label>
+                    <input type="number" id="max-semantic-links" min="10" max="100" value="30">
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button id="apply-semantic-settings">Применить настройки</button>
+                <button id="reanalyze-semantic">Пересчитать связи</button>
             </div>
         </div>
     </div>

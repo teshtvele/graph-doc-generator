@@ -15,6 +15,7 @@ class DocumentVisualization {
         
         this.initializeUI();
         this.setupEventListeners();
+        this.initSemanticSettings();
     }
     
     initializeUI() {
@@ -852,6 +853,124 @@ class DocumentVisualization {
         this.svg.transition()
             .duration(750)
             .call(this.zoom.transform, transform);
+    }
+    
+    initSemanticSettings() {
+        // Инициализация модального окна настроек семантики
+        const modal = document.getElementById('semantic-modal');
+        const btn = document.getElementById('semantic-settings-btn');
+        const closeBtn = modal.querySelector('.close');
+        const applyBtn = document.getElementById('apply-semantic-settings');
+        const reanalyzeBtn = document.getElementById('reanalyze-semantic');
+        
+        // Элементы настроек
+        const thresholdSlider = document.getElementById('semantic-threshold');
+        const thresholdValue = document.getElementById('threshold-value');
+        const percentileSlider = document.getElementById('semantic-percentile');
+        const percentileValue = document.getElementById('percentile-value');
+        
+        // Обновление отображения значений слайдеров
+        thresholdSlider.addEventListener('input', function() {
+            thresholdValue.textContent = this.value;
+        });
+        
+        percentileSlider.addEventListener('input', function() {
+            percentileValue.textContent = this.value;
+        });
+        
+        // Открытие модального окна
+        btn.addEventListener('click', async () => {
+            try {
+                // Загружаем текущие настройки
+                const response = await fetch('/api/semantic_settings');
+                const settings = await response.json();
+                
+                document.getElementById('nvidia-model').value = settings.model;
+                document.getElementById('semantic-threshold').value = settings.threshold;
+                document.getElementById('semantic-percentile').value = settings.percentile;
+                document.getElementById('max-semantic-links').value = settings.max_links;
+                
+                thresholdValue.textContent = settings.threshold;
+                percentileValue.textContent = settings.percentile;
+                
+                modal.style.display = 'block';
+            } catch (error) {
+                this.showMessage('Ошибка загрузки настроек: ' + error.message, 'error');
+            }
+        });
+        
+        // Закрытие модального окна
+        closeBtn.addEventListener('click', () => {
+            modal.style.display = 'none';
+        });
+        
+        window.addEventListener('click', (event) => {
+            if (event.target == modal) {
+                modal.style.display = 'none';
+            }
+        });
+        
+        // Применение настроек
+        applyBtn.addEventListener('click', async () => {
+            try {
+                const settings = {
+                    use_nvidia: true,
+                    model: document.getElementById('nvidia-model').value,
+                    threshold: parseFloat(document.getElementById('semantic-threshold').value),
+                    percentile: parseInt(document.getElementById('semantic-percentile').value),
+                    max_links: parseInt(document.getElementById('max-semantic-links').value)
+                };
+                
+                const response = await fetch('/api/semantic_settings', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(settings)
+                });
+                
+                const result = await response.json();
+                
+                if (result.success) {
+                    this.showMessage('Настройки применены успешно', 'success');
+                    modal.style.display = 'none';
+                } else {
+                    this.showMessage('Ошибка: ' + result.error, 'error');
+                }
+                
+            } catch (error) {
+                this.showMessage('Ошибка применения настроек: ' + error.message, 'error');
+            }
+        });
+        
+        // Пересчет семантических связей
+        reanalyzeBtn.addEventListener('click', async () => {
+            try {
+                this.showLoading(true);
+                
+                const response = await fetch('/api/reanalyze_semantic', {
+                    method: 'POST'
+                });
+                
+                const result = await response.json();
+                
+                if (result.success) {
+                    this.showMessage(result.message, 'success');
+                    modal.style.display = 'none';
+                    
+                    // Обновляем визуализацию
+                    await this.updateVisualization('levels1-2');
+                    
+                } else {
+                    this.showMessage('Ошибка: ' + result.error, 'error');
+                }
+                
+            } catch (error) {
+                this.showMessage('Ошибка пересчета: ' + error.message, 'error');
+            } finally {
+                this.showLoading(false);
+            }
+        });
     }
 }
 

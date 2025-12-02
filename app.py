@@ -12,10 +12,29 @@ import uuid
 from werkzeug.utils import secure_filename
 from lexical_graph import LexicalGraphBuilder
 
+# Загружаем переменные окружения для NVIDIA API
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 # Конфигурация для Dedoc
 DEDOC_URL = "http://localhost:1231"  # URL контейнера Dedoc
 ALLOWED_EXTENSIONS = {'pdf', 'docx', 'doc', 'txt', 'rtf', 'odt'}
 MAX_FILE_SIZE = 16 * 1024 * 1024  # 16MB
+
+# Настройки NVIDIA API из переменных окружения (обязательно в .env файле)
+NVIDIA_API_KEY = os.getenv('NVIDIA_API_KEY')
+if not NVIDIA_API_KEY:
+    print("ВНИМАНИЕ: NVIDIA_API_KEY не найден в переменных окружения!")
+    print("Добавьте ключ в .env файл: NVIDIA_API_KEY=your_key_here")
+
+NVIDIA_MODEL = os.getenv('NVIDIA_DEFAULT_MODEL', 'baai/bge-m3')
+SEMANTIC_THRESHOLD = float(os.getenv('SEMANTIC_THRESHOLD', '0.8'))
+SEMANTIC_PERCENTILE = int(os.getenv('SEMANTIC_PERCENTILE', '95'))
+MAX_SEMANTIC_LINKS = int(os.getenv('MAX_SEMANTIC_LINKS', '30'))
+BATCH_SIZE = int(os.getenv('BATCH_SIZE', '4'))
 
 def allowed_file(filename):
     """Проверка допустимого расширения файла"""
@@ -71,6 +90,15 @@ def upload_document():
         try:
             # Инициализируем граф
             graph_builder = LexicalGraphBuilder()
+            
+            # Настраиваем семантический анализ с NVIDIA API
+            graph_builder.set_semantic_settings(
+                use_nvidia=True,
+                model_name=NVIDIA_MODEL,
+                threshold=SEMANTIC_THRESHOLD,
+                percentile=SEMANTIC_PERCENTILE,
+                max_links=MAX_SEMANTIC_LINKS
+            )
             
             # Используем новый унифицированный метод парсинга
             graph, processing_info = graph_builder.build_graph_from_file(temp_file_path)
@@ -230,6 +258,86 @@ def get_section_references(section_id):
         'children': [{'id': child, 'title': graph_builder.nodes[child].title} for child in children if child in graph_builder.nodes],
         'parents': [{'id': parent, 'title': graph_builder.nodes[parent].title} for parent in parents if parent in graph_builder.nodes]
     })
+
+@app.route('/api/semantic_settings', methods=['GET', 'POST'])
+def semantic_settings():
+    """API для управления настройками семантического анализа"""
+    global graph_builder
+    
+    if request.method == 'GET':
+        # Возвращаем текущие настройки
+        if graph_builder:
+            return jsonify({
+                'use_nvidia': graph_builder.use_nvidia_api,
+                'model': graph_builder.nvidia_embedder.model_name if graph_builder.nvidia_embedder else NVIDIA_MODEL,
+                'threshold': graph_builder.semantic_threshold,
+                'percentile': graph_builder.semantic_percentile,
+                'max_links': graph_builder.max_semantic_links,
+                'available_models': graph_builder.get_available_models() if graph_builder else {}
+            })
+        else:
+            return jsonify({
+                'use_nvidia': True,
+                'model': NVIDIA_MODEL,
+                'threshold': SEMANTIC_THRESHOLD,
+                'percentile': SEMANTIC_PERCENTILE,
+                'max_links': MAX_SEMANTIC_LINKS,
+                'available_models': {
+                    "baai/bge-m3": "BGE M3 - многоязычная модель",
+                    "nvidia/nv-embedqa-mistral-7b-v2": "NVIDIA EmbedQA Mistral 7B v2",
+                    "nvidia/llama-3_2-nemoretriever-1b-vlm-embed-v1": "Llama 3.2 NemoRetriever 1B"
+                }
+            })
+    
+    elif request.method == 'POST':
+        # Обновляем настройки
+        if not graph_builder:
+            return jsonify({'success': False, 'error': 'Граф не загружен'})
+        
+        data = request.get_json()
+        
+        try:
+            # Обновляем настройки семантического анализа
+            graph_builder.set_semantic_settings(
+                use_nvidia=data.get('use_nvidia', True),
+                model_name=data.get('model', NVIDIA_MODEL),
+                threshold=float(data.get('threshold', SEMANTIC_THRESHOLD)),
+                percentile=int(data.get('percentile', SEMANTIC_PERCENTILE)),
+                max_links=int(data.get('max_links', MAX_SEMANTIC_LINKS))
+            )
+            
+            return jsonify({'success': True, 'message': 'Настройки обновлены'})
+            
+        except Exception as e:
+            return jsonify({'success': False, 'error': str(e)})
+
+@app.route('/api/reanalyze_semantic', methods=['POST'])
+def reanalyze_semantic():
+    """API для пересчета семантических связей с новыми настройками"""
+    global graph_builder, graph_data
+    
+    if not graph_builder:
+        return jsonify({'success': False, 'error': 'Граф не загружен'})
+    
+    try:
+        # Пересчитываем семантические связи
+        semantic_links = graph_builder.find_semantic_links(graph_builder.nodes)
+        
+        # Обновляем данные графа
+        graph_data = prepare_graph_data()
+        
+        return jsonify({
+            'success': True, 
+            'message': f'Найдено {len(semantic_links)} семантических связей',
+            'stats': {
+                'semantic_links': len(semantic_links),
+                'total_nodes': len(graph_builder.nodes),
+                'total_edges': len(graph_data['edges'])
+            }
+        })
+        
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)})
 
 def prepare_graph_data():
     """Подготовка данных графа для визуализации"""
