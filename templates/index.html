@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Анализ структуры юридического документа</title>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            margin: 0;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 8px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 20px;
+            border-radius: 8px 8px 0 0;
+        }
+        
+        .header h1 {
+            margin: 0;
+            font-size: 24px;
+        }
+        
+        .controls {
+            padding: 20px;
+            border-bottom: 1px solid #eee;
+            background: #fafafa;
+        }
+        
+        .control-group {
+            display: inline-block;
+            margin-right: 20px;
+            margin-bottom: 10px;
+        }
+        
+        label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: bold;
+            color: #333;
+        }
+        
+        select, input, button {
+            padding: 8px 12px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            font-size: 14px;
+        }
+        
+        button {
+            background: #667eea;
+            color: white;
+            cursor: pointer;
+            border: none;
+            transition: background 0.3s;
+        }
+        
+        button:hover {
+            background: #5a6fd8;
+        }
+        
+        button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+        
+        .main-content {
+            display: flex;
+            height: 600px;
+        }
+        
+        .graph-panel {
+            flex: 1;
+            position: relative;
+            border-right: 1px solid #eee;
+        }
+        
+        .info-panel {
+            width: 350px;
+            padding: 20px;
+            overflow-y: auto;
+            background: #fafafa;
+        }
+        
+        #graph-container {
+            width: 100%;
+            height: 100%;
+            border: 1px solid #eee;
+        }
+        
+        .info-section {
+            margin-bottom: 20px;
+            background: white;
+            padding: 15px;
+            border-radius: 5px;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
+        }
+        
+        .info-section h3 {
+            margin: 0 0 10px 0;
+            color: #333;
+            border-bottom: 2px solid #667eea;
+            padding-bottom: 5px;
+        }
+        
+        .stats {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+        }
+        
+        .stat-item {
+            background: #f0f0f0;
+            padding: 10px;
+            border-radius: 4px;
+            text-align: center;
+        }
+        
+        .stat-value {
+            font-size: 24px;
+            font-weight: bold;
+            color: #667eea;
+        }
+        
+        .stat-label {
+            font-size: 12px;
+            color: #666;
+        }
+        
+        .search-results {
+            max-height: 200px;
+            overflow-y: auto;
+        }
+        
+        .search-result {
+            padding: 8px;
+            border-bottom: 1px solid #eee;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        
+        .search-result:hover {
+            background: #f0f0f0;
+        }
+        
+        .section-info {
+            max-height: 300px;
+            overflow-y: auto;
+        }
+        
+        .reference-list {
+            list-style: none;
+            padding: 0;
+            margin: 5px 0;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 5px;
+        }
+        
+        .reference-item {
+            padding: 6px 10px;
+            margin: 3px 0;
+            background: #e8f0fe;
+            border: 1px solid #1976d2;
+            border-radius: 4px;
+            font-size: 12px;
+            cursor: pointer;
+            color: #1976d2;
+            font-weight: 500;
+            transition: all 0.2s ease;
+            display: inline-block;
+            min-width: 40px;
+            text-align: center;
+            user-select: none;
+            position: relative;
+        }
+        
+        .reference-item:hover {
+            background: #1976d2;
+            color: white;
+            transform: translateY(-1px);
+            box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+        }
+        
+        .reference-item:active {
+            transform: translateY(0);
+            box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+        }
+        
+        .loading {
+            display: none;
+            color: #667eea;
+            text-align: center;
+            padding: 20px;
+        }
+        
+        .error {
+            color: #d32f2f;
+            background: #ffebee;
+            padding: 10px;
+            border-radius: 4px;
+            margin: 10px 0;
+        }
+        
+        .legend {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            background: rgba(255,255,255,0.9);
+            padding: 10px;
+            border-radius: 5px;
+            font-size: 12px;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+        }
+        
+        .legend-item {
+            margin: 5px 0;
+            display: flex;
+            align-items: center;
+        }
+        
+        .legend-color {
+            width: 16px;
+            height: 16px;
+            margin-right: 8px;
+            border-radius: 3px;
+        }
+        
+        .node {
+            stroke: #333;
+            stroke-width: 2px;
+            cursor: pointer;
+            transition: all 0.3s ease;
+        }
+        
+        .node:hover {
+            stroke-width: 3px;
+            filter: brightness(1.1);
+        }
+        
+        .node.selected {
+            stroke: #e74c3c !important;
+            stroke-width: 4px !important;
+            filter: drop-shadow(0 0 8px rgba(231, 76, 60, 0.6));
+        }
+        
+        .link {
+            fill: none;
+            stroke-width: 2px;
+            transition: all 0.3s ease;
+        }
+        
+        .link:hover {
+            stroke-width: 3px;
+            opacity: 1;
+        }
+        
+        .link.hierarchy {
+            stroke: #666;
+        }
+        
+        .link.reference {
+            stroke: #e74c3c;
+            stroke-dasharray: 5,5;
+            opacity: 0.8;
+        }
+        
+        .node-text {
+            font-size: 11px;
+            pointer-events: none;
+            text-anchor: middle;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>Анализ структуры юридического документа</h1>
+            <p>Интерактивная визуализация иерархии и перекрестных ссылок</p>
+        </div>
+        
+        <div class="controls">
+            <div class="control-group">
+                <label for="file-input">Выберите документ:</label>
+                <input type="file" id="file-input" accept=".pdf,.docx,.txt,.doc" />
+                <button id="upload-btn">Обработать документ</button>
+            </div>
+            
+            <div class="control-group">
+                <label for="level-filter">Показать до уровня:</label>
+                <input type="number" id="level-filter" min="1" max="10" value="1" disabled>
+            </div>
+            
+            <div class="control-group">
+                <button id="reset-zoom">Сбросить масштаб</button>
+                <button id="export-data">Экспорт данных</button>
+            </div>
+        </div>
+        
+        <div class="main-content">
+            <div class="graph-panel">
+                <div id="graph-container"></div>
+                <div class="legend">
+                    <div class="legend-item">
+                        <div class="legend-color" style="background: #ff9999"></div>
+                        <span>Главы (уровень 1)</span>
+                    </div>
+                    <div class="legend-item">
+                        <div class="legend-color" style="background: #99ccff"></div>
+                        <span>Подглавы (уровень 2)</span>
+                    </div>
+                    <div class="legend-item">
+                        <div class="legend-color" style="background: #99ff99"></div>
+                        <span>Подразделы (уровень 3)</span>
+                    </div>
+                    <div class="legend-item">
+                        <div class="legend-color" style="background: #ffcc99"></div>
+                        <span>Подподразделы (уровень 4+)</span>
+                    </div>
+                    <div class="legend-item">
+                        <div style="width: 16px; height: 2px; background: #666; margin-right: 8px;"></div>
+                        <span>Иерархические связи</span>
+                    </div>
+                    <div class="legend-item">
+                        <div style="width: 16px; height: 2px; background: #e74c3c; margin-right: 8px; border-top: 2px dashed #e74c3c;"></div>
+                        <span>Перекрестные ссылки</span>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="info-panel">
+                <div class="loading" id="loading">Загрузка...</div>
+                
+                <div class="info-section">
+                    <h3>Статистика документа</h3>
+                    <div class="stats" id="stats">
+                        <div class="stat-item">
+                            <div class="stat-value" id="total-sections">0</div>
+                            <div class="stat-label">Всего разделов</div>
+                        </div>
+                        <div class="stat-item">
+                            <div class="stat-value" id="visible-nodes">0</div>
+                            <div class="stat-label">Показано узлов</div>
+                        </div>
+                        <div class="stat-item">
+                            <div class="stat-value" id="total-edges">0</div>
+                            <div class="stat-label">Всего связей</div>
+                        </div>
+                        <div class="stat-item">
+                            <div class="stat-value" id="visible-edges">0</div>
+                            <div class="stat-label">Показано связей</div>
+                        </div>
+                    </div>
+                </div>
+            
+                
+                <div class="info-section">
+                    <h3>Информация о разделе</h3>
+                    <div class="section-info" id="section-info">
+                        <p style="color: #666; text-align: center;">Выберите раздел на графе</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>
